@@ -156,6 +156,13 @@ async def guard(req: Request, call_next):
     if path.startswith("/l/"): res.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
     return res
 
+@app.exception_handler(HTTPException)
+async def show_error(req: Request, e: HTTPException):
+    if e.status_code == 303: return RedirectResponse(e.headers["Location"], 303)
+    if req.url.path.startswith("/api/"): return Response(json.dumps({"detail": e.detail}), e.status_code, media_type="application/json")
+    res = page(req, "message", error=e.detail); res.status_code = e.status_code
+    return res
+
 def page(req, name, **kw):
     req.session.setdefault("csrf", secrets.token_urlsafe(24))
     return HTMLResponse(env.get_template(name).render(csrf=req.session["csrf"], **kw))
@@ -254,7 +261,7 @@ def visit_for(req, s, slug):
     v = s.scalar(q)
     if not v:
         ids = [i for i in s.scalars(select(Ad.id).where(Ad.active).order_by(Ad.id)) if allowed(s.get(AdMeta, i), req)][:link.required]
-        if len(ids) < link.required: raise HTTPException(503, "지금은 참여할 수 있는 광고가 부족합니다")
+        if not ids: raise HTTPException(503, "지금은 참여할 수 있는 광고가 부족합니다")
         v = Visit(id=secrets.token_urlsafe(24), link_id=link.id, visitor=who, ad_ids=json.dumps(list(ids))); s.add(v); s.commit()
     ua = sha(req.headers.get("user-agent", ""))
     g = s.get(VisitGuard, v.id)
@@ -429,12 +436,19 @@ TEMPLATES.update({"base": BASE,
 <h2>수익 링크 만들기</h2><form method="post" action="/admin/links">'''+C+'''<input name="name" placeholder="링크 이름" required><input name="target" type="url" placeholder="목적지 URL" required><input name="required" type="number" value="1" min="1" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><button>링크 만들기</button></form>
 {% for l in links %}<div class="row">{{l.name}}<br><a href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a></div>{% endfor %}
 <form method="post" action="/admin/logout">'''+C+'''<button>로그아웃</button></form>'''),
-"locker": t('''<h1>작업을 완료하고 계속하세요</h1><p>{{done|length}} / {{total}}</p><progress value="{{done|length}}" max="{{total}}"></progress>
-{% for a in ads %}<div class="row {{'done' if a.id in done}}">{{loop.index}}. {% if a.id in imgs %}<img src="/img/{{a.id}}" alt="" style="width:100%;border-radius:8px"><br>{% endif %}{{a.title}}<br><small>{{a.description}} (예상 {{a.seconds}}초)</small><br>
-{% if a.id in done %}★ 완료{% else %}<a href="/l/{{slug}}/go/{{a.id}}" target="_blank" rel="noopener">참여하기 ›</a>{% endif %}</div>{% endfor %}
-{% if done|length < total %}<p>광고를 모두 시청해 주십시오.</p>{% endif %}
-<form method="post" action="/l/{{slug}}/claim">'''+C+'''<button>Claim Reward</button></form>
-<p><a href="/l/{{slug}}">완료 상태 새로고침</a></p>''')})
+"message": t('<p><a href="">다시 시도</a></p>'),
+"locker": t('''<style>.box{background:#111c3d;border:1px solid #33457d;border-radius:22px;padding:16px}.head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.head h1{margin:0;font-size:21px;line-height:1.3;color:#a3e635}.stars{color:#22d3ee;white-space:nowrap;font-weight:700}
+.task{display:flex;gap:14px;align-items:center;margin:10px 0;padding:14px;border:1px solid #33457d;border-radius:14px;background:#19274f;color:#fff;text-decoration:none}
+.num{flex:0 0 46px;height:46px;border-radius:50%;background:#22d3ee;color:#0b1430;display:flex;align-items:center;justify-content:center;font-weight:800;object-fit:cover}
+.task b{display:block}.task small{display:block}.arrow{margin-left:auto;font-size:28px}.task.done{border-color:#a3e635}.task.done .num{background:#a3e635}
+.claim{width:100%;padding:18px;font-size:18px}.claim.locked{background:#26345f;color:#cfd7ee}</style>
+<div class="box"><div class="head"><h1>COMPLETE TASKS<br>TO CONTINUE</h1><span class="stars">{% for n in range(total) %}{{"★" if n < done|length else "☆"}}{% endfor %} {{done|length}} / {{total}}</span></div>
+{% for a in ads %}<a class="task {{'done' if a.id in done}}" {% if a.id not in done %}href="/l/{{slug}}/go/{{a.id}}" target="_blank" rel="noopener"{% endif %}>
+{% if a.id in imgs %}<img class="num" src="/img/{{a.id}}" alt="">{% else %}<span class="num">{{loop.index}}</span>{% endif %}
+<span><b>{{a.title}}</b><small>{{a.description}}</small><small>⏱ ~{{a.seconds}} sec</small></span><span class="arrow">{{"✓" if a.id in done else "›"}}</span></a>{% endfor %}
+<form method="post" action="/l/{{slug}}/claim">'''+C+'''<button class="claim {{'locked' if done|length < total}}">{{"🔒 " if done|length < total}}Claim Reward</button></form></div>
+<script>let left=false;document.addEventListener("visibilitychange",()=>{if(document.hidden)left=true;else if(left)location.replace("/l/{{slug}}")})</script>''')})
 TEMPLATES.update({
 "landing": t('<h1>링크 하나로 수익을 만드세요</h1><p>목적지 주소를 잠금 링크로 바꾸고, 방문자가 광고를 완료하면 수익이 쌓입니다.</p><p><a href="/signup">회원가입</a> / <a href="/login">로그인</a></p>'),
 "auth": t('<h1>{{title}}</h1><form method="post">'+C+'<input name="email" type="email" placeholder="이메일" required><input name="password" type="password" placeholder="비밀번호 (10자 이상)" required><button>{{title}}</button></form>'),
