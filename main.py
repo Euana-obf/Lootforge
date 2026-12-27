@@ -271,6 +271,14 @@ def visit_for(req, s, slug):
     done = set(s.scalars(select(Completion.ad_id).where(Completion.session_id == v.id)))
     ids = [i for i in ids if i in done or not ((x := s.get(AdMeta, i)) and x.deleted)]
     if not ids: raise HTTPException(503, "광고가 종료되었습니다")
+    # Offer ID가 timer-로 시작하면: 클릭 후 정해진 시간이 지나 돌아오면 완료 (수익 기록 없음)
+    for c in s.scalars(select(AdClick).where(AdClick.session_id == v.id)).all():
+        ad = s.get(Ad, c.ad_id)
+        if ad.offer_id.startswith("timer-") and c.ad_id in ids and c.ad_id not in done and time.time() - c.ts >= ad.seconds:
+            s.add(Completion(transaction_id=f"timer:{v.id}:{ad.id}", session_id=v.id, ad_id=ad.id))
+            try: s.commit()
+            except IntegrityError: s.rollback()
+            done.add(c.ad_id)
     return link, v, ids, done
 
 @app.get("/l/{slug}")
@@ -430,7 +438,7 @@ TEMPLATES.update({"base": BASE,
 "password": t('<h1>비밀번호 변경</h1><form method="post">'+C+'<input name="password" type="password" placeholder="새 비밀번호 (10자 이상)" required><button>변경하기</button></form>'),
 "admin": t('''<h1>관리자</h1><p class="row">총 수익 ${{"%.4f"|format(gross)}}, 퍼블리셔 몫 ${{"%.4f"|format(pub)}}</p>
 <h2>최근 14일 퍼블리셔 수익 (UTC)</h2><div class="row" style="display:flex;align-items:flex-end;gap:3px;height:150px">{% for d,v,h in bars %}<div title="{{d}} ${{v}}" style="flex:1;height:{{h}}%;min-height:2px;background:#22d3ee"></div>{% endfor %}</div><small>{{bars[0][0]}}부터 {{bars[-1][0]}}까지, 최고 ${{"%.4f"|format(bars|map(attribute="1")|max)}}</small><p><a href="/admin/payouts">출금 관리</a></p><h2>광고 등록</h2><form method="post" action="/admin/ads" enctype="multipart/form-data">'''+C+'''<input name="title" placeholder="광고 제목" required><input name="description" placeholder="설명" required>
-<input name="url" type="url" placeholder="광고 URL (세션 자리에 {session_id})" required><input name="offer_id" placeholder="Offer ID" required><input name="seconds" type="number" value="60" min="1" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><label>이미지 (500KB 이하)<input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label><button>광고 등록</button></form>
+<input name="url" type="url" placeholder="광고 URL (세션 자리에 {session_id})" required><input name="offer_id" placeholder="Offer ID (타이머 완료는 timer-1)" required><input name="seconds" type="number" value="60" min="1" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><label>이미지 (500KB 이하)<input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label><button>광고 등록</button></form>
 {% for a in ads %}<div class="row">{{a.title}}<br><small>{{a.offer_id}}, 완료 {{done.get(a.id,0)}}회, {{"노출 중" if a.active else "꺼짐"}}</small>
 <form method="post" action="/admin/ads/{{a.id}}/toggle">'''+C+'''<button>{{"끄기" if a.active else "켜기"}}</button></form><details><summary>수정</summary><form method="post" action="/admin/ads/{{a.id}}/edit" enctype="multipart/form-data">'''+C+'''<input name="title" value="{{a.title}}" required><input name="description" value="{{a.description}}" required><input name="url" type="url" value="{{a.url}}" required><input name="seconds" type="number" min="1" value="{{a.seconds}}" required><input name="countries" value="{{meta[a.id].countries if a.id in meta else ''}}" placeholder="허용 국가"><select name="devices">{% for val,label in [("","모든 기기"),("mobile","모바일만"),("desktop","PC만")] %}<option value="{{val}}" {{"selected" if a.id in meta and meta[a.id].devices==val}}>{{label}}</option>{% endfor %}</select><label>이미지 (500KB 이하)<input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label><button>저장</button></form></details><form method="post" action="/admin/ads/{{a.id}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><label><input type="checkbox" required style="width:auto"> 삭제 확인</label> <button>삭제</button></form></div>{% else %}<p>등록한 광고가 없습니다.</p>{% endfor %}
 <h2>수익 링크 만들기</h2><form method="post" action="/admin/links">'''+C+'''<input name="name" placeholder="링크 이름" required><input name="target" type="url" placeholder="목적지 URL" required><input name="required" type="number" value="1" min="1" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><button>링크 만들기</button></form>
