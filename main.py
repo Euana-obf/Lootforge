@@ -70,7 +70,7 @@ class VisitGuard(Base):
     __tablename__ = "visit_guards"
     session_id: Mapped[str] = mapped_column(ForeignKey("monetization_sessions.id"), primary_key=True); ua_hash: Mapped[str]
 MIN_SECONDS = int(os.getenv("MIN_AD_SECONDS", "10"))  # 클릭 후 이 시간보다 빠른 완료는 거절
-FAIL_MSG = "광고를 완료하지 못했습니다. 다시 시도해 주세요."
+FAIL_MSG = "Please complete all tasks."  # 기본(영어) 문구. 실제 응답은 접속 언어로 L_of(...)["need_all"] 사용
 hits: dict[str, list[float]] = {}
 
 class ViewProgress(Base):
@@ -95,6 +95,85 @@ def client_info(req):
     country = req.headers.get(os.getenv("COUNTRY_HEADER", "cf-ipcountry"), "").upper()
     mobile = re.search("Mobi|Android|iPhone|iPad", req.headers.get("user-agent", ""))
     return country, "mobile" if mobile else "desktop"
+
+# ===== 공개 화면 다국어 (기본 영어, 접속 국가로 자동 전환) =====
+LANG_BY_COUNTRY = {
+    "KR": "ko", "JP": "ja", "CN": "zh", "TW": "zh", "HK": "zh",
+    "ES": "es", "MX": "es", "AR": "es", "CO": "es", "CL": "es", "PE": "es",
+    "BR": "pt", "PT": "pt", "FR": "fr", "DE": "de", "AT": "de", "CH": "de",
+    "RU": "ru", "VN": "vi", "ID": "id", "TH": "th",
+}
+EN = {
+    "nav_home": "Home", "nav_login": "Login", "nav_signup": "Sign up",
+    "hero1": "You Create,", "hero2": "We Monetize.",
+    "hero_sub": "Turn any link into a reward-locked link. We handle the ads and the payouts.",
+    "btn_explore": "Explore", "email": "Email", "password": "Password (10+ characters)",
+    "signup_title": "Sign up", "login_title": "Login",
+    "signup_need": "Enter a valid email and a password of 10+ characters.",
+    "signup_dupe": "That email is already registered.",
+    "login_fail": "Login failed. Check your details or try again in 15 minutes.",
+    "tasks": "COMPLETE TASKS", "to_continue": "TO CONTINUE", "claim": "Claim Reward",
+    "need_all": "Please complete all tasks.", "retry": "Try again", "sec": "sec",
+}
+TR = {
+"ko": {"nav_home":"홈","nav_login":"로그인","nav_signup":"회원가입","hero1":"당신은 만들고,","hero2":"우리는 수익화합니다.",
+"hero_sub":"아무 링크나 보상형 잠금 링크로 바꾸세요. 광고와 정산은 저희가 맡습니다.","btn_explore":"둘러보기","email":"이메일",
+"password":"비밀번호 (10자 이상)","signup_title":"회원가입","login_title":"로그인","signup_need":"이메일과 10자 이상 비밀번호를 입력하세요.",
+"signup_dupe":"이미 가입된 이메일입니다.","login_fail":"로그인할 수 없습니다. 정보를 확인하거나 15분 뒤 시도하세요.",
+"tasks":"작업을 완료하고","to_continue":"계속 진행하세요","claim":"보상 받기","need_all":"광고를 모두 시청해 주십시오.","retry":"다시 시도","sec":"초"},
+"ja": {"nav_home":"ホーム","nav_login":"ログイン","nav_signup":"新規登録","hero1":"あなたが作り、","hero2":"私たちが収益化する。",
+"hero_sub":"どんなリンクも報酬ロック付きリンクに。広告と支払いはお任せください。","btn_explore":"探す","email":"メールアドレス",
+"password":"パスワード（10文字以上）","signup_title":"新規登録","login_title":"ログイン","signup_need":"有効なメールアドレスと10文字以上のパスワードを入力してください。",
+"signup_dupe":"このメールアドレスは既に登録されています。","login_fail":"ログインできません。情報を確認するか15分後に再試行してください。",
+"tasks":"タスクを完了して","to_continue":"続行してください","claim":"報酬を受け取る","need_all":"すべての広告をご視聴ください。","retry":"再試行","sec":"秒"},
+"es": {"nav_home":"Inicio","nav_login":"Acceder","nav_signup":"Registrarse","hero1":"Tú creas,","hero2":"nosotros monetizamos.",
+"hero_sub":"Convierte cualquier enlace en un enlace con recompensa bloqueada. Nosotros gestionamos los anuncios y los pagos.",
+"btn_explore":"Explorar","email":"Correo electrónico","password":"Contraseña (10+ caracteres)","signup_title":"Registrarse","login_title":"Acceder",
+"signup_need":"Introduce un correo válido y una contraseña de 10+ caracteres.","signup_dupe":"Ese correo ya está registrado.",
+"login_fail":"No se pudo iniciar sesión. Revisa tus datos o inténtalo de nuevo en 15 minutos.","tasks":"COMPLETA LAS TAREAS",
+"to_continue":"PARA CONTINUAR","claim":"Reclamar recompensa","need_all":"Por favor completa todas las tareas.","retry":"Reintentar","sec":"seg"},
+"pt": {"nav_home":"Início","nav_login":"Entrar","nav_signup":"Cadastrar","hero1":"Você cria,","hero2":"nós monetizamos.",
+"hero_sub":"Transforme qualquer link em um link de recompensa bloqueada. Cuidamos dos anúncios e dos pagamentos.",
+"btn_explore":"Explorar","email":"E-mail","password":"Senha (10+ caracteres)","signup_title":"Cadastrar","login_title":"Entrar",
+"signup_need":"Informe um e-mail válido e uma senha com 10+ caracteres.","signup_dupe":"Este e-mail já está cadastrado.",
+"login_fail":"Não foi possível entrar. Verifique os dados ou tente novamente em 15 minutos.","tasks":"COMPLETE AS TAREFAS",
+"to_continue":"PARA CONTINUAR","claim":"Resgatar recompensa","need_all":"Conclua todas as tarefas.","retry":"Tentar novamente","sec":"seg"},
+"fr": {"nav_home":"Accueil","nav_login":"Connexion","nav_signup":"Inscription","hero1":"Vous créez,","hero2":"nous monétisons.",
+"hero_sub":"Transformez n'importe quel lien en lien à récompense verrouillée. Nous gérons les publicités et les paiements.",
+"btn_explore":"Explorer","email":"E-mail","password":"Mot de passe (10 caractères min.)","signup_title":"Inscription","login_title":"Connexion",
+"signup_need":"Saisissez un e-mail valide et un mot de passe d'au moins 10 caractères.","signup_dupe":"Cet e-mail est déjà inscrit.",
+"login_fail":"Connexion impossible. Vérifiez vos informations ou réessayez dans 15 minutes.","tasks":"TERMINEZ LES TÂCHES",
+"to_continue":"POUR CONTINUER","claim":"Réclamer la récompense","need_all":"Veuillez terminer toutes les tâches.","retry":"Réessayer","sec":"s"},
+"de": {"nav_home":"Start","nav_login":"Anmelden","nav_signup":"Registrieren","hero1":"Du erstellst,","hero2":"wir monetarisieren.",
+"hero_sub":"Verwandle jeden Link in einen belohnungsgesperrten Link. Wir kümmern uns um Anzeigen und Auszahlungen.",
+"btn_explore":"Entdecken","email":"E-Mail","password":"Passwort (mind. 10 Zeichen)","signup_title":"Registrieren","login_title":"Anmelden",
+"signup_need":"Gib eine gültige E-Mail und ein Passwort mit mind. 10 Zeichen ein.","signup_dupe":"Diese E-Mail ist bereits registriert.",
+"login_fail":"Anmeldung fehlgeschlagen. Prüfe deine Daten oder versuche es in 15 Minuten erneut.","tasks":"AUFGABEN ERLEDIGEN",
+"to_continue":"UM FORTZUFAHREN","claim":"Belohnung einlösen","need_all":"Bitte alle Aufgaben abschließen.","retry":"Erneut versuchen","sec":"Sek."},
+"zh": {"nav_home":"首页","nav_login":"登录","nav_signup":"注册","hero1":"你创作，","hero2":"我们变现。",
+"hero_sub":"把任意链接变成需完成任务才能解锁的链接，广告和结算都交给我们。","btn_explore":"浏览","email":"邮箱",
+"password":"密码（10位以上）","signup_title":"注册","login_title":"登录","signup_need":"请输入有效邮箱和10位以上的密码。",
+"signup_dupe":"该邮箱已注册。","login_fail":"登录失败，请检查信息或15分钟后重试。","tasks":"完成任务","to_continue":"以继续",
+"claim":"领取奖励","need_all":"请观看完所有广告。","retry":"重试","sec":"秒"},
+"ru": {"nav_home":"Главная","nav_login":"Вход","nav_signup":"Регистрация","hero1":"Вы создаёте,","hero2":"мы монетизируем.",
+"hero_sub":"Превратите любую ссылку в ссылку с наградой. Рекламу и выплаты мы берём на себя.","btn_explore":"Обзор","email":"Эл. почта",
+"password":"Пароль (от 10 символов)","signup_title":"Регистрация","login_title":"Вход","signup_need":"Введите действующий email и пароль от 10 символов.",
+"signup_dupe":"Эта почта уже зарегистрирована.","login_fail":"Не удалось войти. Проверьте данные или попробуйте снова через 15 минут.",
+"tasks":"ВЫПОЛНИТЕ ЗАДАНИЯ","to_continue":"ЧТОБЫ ПРОДОЛЖИТЬ","claim":"Забрать награду","need_all":"Пожалуйста, выполните все задания.","retry":"Повторить","sec":"сек"},
+"vi": {"nav_home":"Trang chủ","nav_login":"Đăng nhập","nav_signup":"Đăng ký","hero1":"Bạn sáng tạo,","hero2":"chúng tôi kiếm tiền.",
+"hero_sub":"Biến bất kỳ liên kết nào thành liên kết khóa phần thưởng. Chúng tôi lo quảng cáo và thanh toán.","btn_explore":"Khám phá","email":"Email",
+"password":"Mật khẩu (từ 10 ký tự)","signup_title":"Đăng ký","login_title":"Đăng nhập","signup_need":"Nhập email hợp lệ và mật khẩu từ 10 ký tự.",
+"signup_dupe":"Email này đã được đăng ký.","login_fail":"Đăng nhập thất bại. Kiểm tra lại thông tin hoặc thử lại sau 15 phút.",
+"tasks":"HOÀN THÀNH NHIỆM VỤ","to_continue":"ĐỂ TIẾP TỤC","claim":"Nhận thưởng","need_all":"Vui lòng hoàn thành tất cả nhiệm vụ.","retry":"Thử lại","sec":"giây"},
+}
+def lang_for(req):
+    forced = req.query_params.get("lang")
+    if forced == "en" or forced in TR: req.session["lang"] = forced
+    code = req.session.get("lang") or LANG_BY_COUNTRY.get(client_info(req)[0], "en")
+    return code
+def L_of(code):
+    d = dict(EN); d.update(TR.get(code, {})); return d
+
 def allowed(rule, req):
     country, device = client_info(req)
     if not rule: return True
@@ -183,7 +262,7 @@ async def show_error(req: Request, e: HTTPException):
 
 def page(req, name, **kw):
     req.session.setdefault("csrf", secrets.token_urlsafe(24))
-    return HTMLResponse(env.get_template(name).render(csrf=req.session["csrf"], **kw))
+    return HTMLResponse(env.get_template(name).render(csrf=req.session["csrf"], L=L_of(lang_for(req)), **kw))
 def go(url): return RedirectResponse(url, 303)
 async def form(req: Request):
     f = await req.form()
@@ -341,7 +420,8 @@ def claim(slug: str, req: Request, f=Depends(form), s: Session = Depends(db)):
     link, v, ids, done = visit_for(req, s, slug)
     if not set(ids) <= done:
         imgs = set(s.scalars(select(AdMeta.ad_id).where(AdMeta.image.is_not(None))))
-        res = page(req, "locker", error=FAIL_MSG, imgs=imgs, slug=slug, ads=[s.get(Ad, i) for i in ids], done=done, total=len(ids))
+        msg = L_of(lang_for(req))["need_all"]
+        res = page(req, "locker", error=msg, imgs=imgs, slug=slug, ads=[s.get(Ad, i) for i in ids], done=done, total=len(ids))
         res.status_code = 403
         return res
     raw = secrets.token_urlsafe(32)
@@ -406,24 +486,28 @@ def sign_in(req, u):
 @router.get("/")
 def landing(req: Request): return page(req, "landing")
 @router.get("/signup")
-def signup_page(req: Request): return page(req, "auth", title="회원가입")
+def signup_page(req: Request):
+    Lx = L_of(lang_for(req)); return page(req, "auth", title=Lx["signup_title"], action="/signup")
 @router.post("/signup")
 def signup(req: Request, f=Depends(form), s: Session = Depends(db)):
+    Lx = L_of(lang_for(req))
     email, pw = str(f.get("email", "")).strip().lower(), str(f.get("password", ""))
-    if "@" not in email or len(pw) < 10: return page(req, "auth", title="회원가입", error="이메일과 10자 이상 비밀번호를 입력하세요.")
+    if "@" not in email or len(pw) < 10: return page(req, "auth", title=Lx["signup_title"], action="/signup", error=Lx["signup_need"])
     u = User(email=email, password=hash_pw(pw)); s.add(u)
     try: s.commit()
-    except IntegrityError: return page(req, "auth", title="회원가입", error="이미 가입된 이메일입니다.")
+    except IntegrityError: return page(req, "auth", title=Lx["signup_title"], action="/signup", error=Lx["signup_dupe"])
     return sign_in(req, u)
 @router.get("/login")
-def login_page(req: Request): return page(req, "auth", title="로그인")
+def login_page(req: Request):
+    Lx = L_of(lang_for(req)); return page(req, "auth", title=Lx["login_title"], action="/login")
 @router.post("/login")
 def login(req: Request, f=Depends(form), s: Session = Depends(db)):
     key = "u:" + req.client.host
     fails[key] = [x for x in fails.get(key, []) if x > time.time() - 900]
     u = s.scalar(select(User).where(User.email == str(f.get("email", "")).strip().lower()))
     if len(fails[key]) >= 5 or not u or not check_pw(str(f.get("password", "")), u.password):
-        fails[key].append(time.time()); return page(req, "auth", title="로그인", error="로그인할 수 없습니다. 정보를 확인하거나 15분 뒤 시도하세요.")
+        fails[key].append(time.time())
+        Lx = L_of(lang_for(req)); return page(req, "auth", title=Lx["login_title"], action="/login", error=Lx["login_fail"])
     return sign_in(req, u)
 @router.post("/logout")
 def logout(req: Request, f=Depends(form)): req.session.clear(); return go("/")
@@ -523,20 +607,29 @@ def delete_own(link_id: int, u=Depends(user), f=Depends(form), s: Session = Depe
     o = s.get(Owner, link_id)
     if not o or o.user_id != u.id: raise HTTPException(404, "링크가 없습니다")
     s.merge(DeletedLink(link_id=link_id)); s.commit(); return go("/dashboard")
-@router.post("/admin/links/{link_id}/delete")
-def delete_any(link_id: int, a=Depends(admin), f=Depends(form), s: Session = Depends(db)):
-    if not s.get(Link, link_id): raise HTTPException(404, "링크가 없습니다")
-    s.merge(DeletedLink(link_id=link_id)); s.commit(); return go("/admin")
-
 app.include_router(router)
 
 # ===== 화면 =====
-BASE = """<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LootForge</title>
-<style>*{box-sizing:border-box}body{margin:0;background:#0b1430;color:#fff;font:16px/1.5 system-ui,sans-serif}main{max-width:640px;margin:auto;padding:20px}
-.row{background:#16224a;border:1px solid #2a3a6e;border-radius:12px;padding:14px;margin:10px 0;overflow-wrap:anywhere}.done{border-color:#a3e635}
-small{color:#aab4cf}a{color:#22d3ee}select,input{width:100%;padding:10px;margin:4px 0;border-radius:8px;border:1px solid #2a3a6e;background:#0b1430;color:#fff}
-button{background:#a3e635;color:#0b1430;border:0;border-radius:8px;padding:10px 16px;font-weight:700;cursor:pointer}button:disabled{background:#4b5570;cursor:default}
-progress{width:100%;accent-color:#a3e635}</style><main>{% if error %}<p class="row">{{error}}</p>{% endif %}{% block body %}{% endblock %}<script>(()=>{const hs=[...document.querySelectorAll("main h2")];if(hs.length<2)return;
+BASE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LootForge</title>
+<style>:root{--bg:#07070b;--panel:#121119;--border:#2a2834;--gold:#f2c230;--lime:#a3e635;--text:#f4f3f7;--muted:#9a97a8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:20px}
+.row{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;margin:10px 0;overflow-wrap:anywhere}
+.done{border-color:var(--lime)}small{color:var(--muted)}a{color:var(--gold)}
+select,input{width:100%;padding:10px;margin:4px 0;border-radius:8px;border:1px solid var(--border);background:#0c0c13;color:var(--text)}
+button{background:var(--lime);color:#0b1430;border:0;border-radius:8px;padding:10px 16px;font-weight:700;cursor:pointer}
+button:disabled{background:#3a3945;color:#8a8794;cursor:default}
+progress{width:100%;accent-color:var(--lime)}
+nav.top{display:flex;align-items:center;justify-content:space-between;padding:4px 0 20px;flex-wrap:wrap;gap:10px}
+nav.top .brand{font-weight:800;font-size:20px}nav.top .links{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+nav.top a.plain{color:var(--text);text-decoration:none}
+nav.top a.cta{background:var(--gold);color:#1a1300;padding:9px 16px;border-radius:9px;font-weight:700;text-decoration:none}
+.hero{padding:26px 0 10px}.hero h1{font-size:38px;line-height:1.15;margin:0}.hero .g{color:var(--gold)}
+.hero p{color:var(--muted);font-size:17px;margin-top:16px}
+.hero .cta{margin-top:24px;display:flex;gap:12px;flex-wrap:wrap}
+.hero .cta a{text-decoration:none;padding:13px 22px;border-radius:10px;font-weight:700}
+.hero .cta .primary{background:var(--gold);color:#1a1300}.hero .cta .ghost{border:1px solid var(--border);color:var(--text)}
+</style><main>{% if error %}<p class="row">{{error}}</p>{% endif %}{% block body %}{% endblock %}<script>(()=>{const hs=[...document.querySelectorAll("main h2")];if(hs.length<2)return;
 const nav=document.createElement("nav");nav.style.cssText="display:flex;gap:6px;overflow-x:auto;margin:12px 0";hs[0].before(nav);
 const out=document.querySelector('form[action="/logout"],form[action="/admin/logout"]');
 const tabs=hs.map((h,i)=>{const box=document.createElement("section");let n=h.nextSibling;h.before(box);box.append(h);
@@ -556,28 +649,33 @@ TEMPLATES.update({"base": BASE,
 {% for a in ads %}<div class="row">{{a.title}}<br><small>{{a.offer_id}}, 완료 {{done.get(a.id,0)}}회, {{"노출 중" if a.active else "꺼짐"}}</small>
 <form method="post" action="/admin/ads/{{a.id}}/toggle">'''+C+'''<button>{{"끄기" if a.active else "켜기"}}</button></form><details><summary>수정</summary><form method="post" action="/admin/ads/{{a.id}}/edit" enctype="multipart/form-data">'''+C+'''<input name="title" value="{{a.title}}" required><input name="description" value="{{a.description}}" required><input name="url" type="url" value="{{a.url}}" required><input name="seconds" type="number" min="1" value="{{a.seconds}}" required><input name="countries" value="{{meta[a.id].countries if a.id in meta else ''}}" placeholder="허용 국가"><select name="devices">{% for val,label in [("","모든 기기"),("mobile","모바일만"),("desktop","PC만")] %}<option value="{{val}}" {{"selected" if a.id in meta and meta[a.id].devices==val}}>{{label}}</option>{% endfor %}</select><label>이미지 (500KB 이하)<input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label><button>저장</button></form></details><form method="post" action="/admin/ads/{{a.id}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><label><input type="checkbox" required style="width:auto"> 삭제 확인</label> <button>삭제</button></form></div>{% else %}<p>등록한 광고가 없습니다.</p>{% endfor %}
 <h2>수익 링크 만들기</h2><form method="post" action="/admin/links">'''+C+'''<input name="name" placeholder="링크 이름" required><input name="target" type="url" placeholder="목적지 URL" required><input name="required" type="number" value="1" min="1" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><button>링크 만들기</button></form>
-{% for l in links %}<div class="row">{{l.name}}<br><a href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a><form method="post" action="/admin/links/{{l.id}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><label><input type="checkbox" required style="width:auto"> 삭제 확인</label> <button>링크 삭제</button></form></div>{% endfor %}
+{% for l in links %}<div class="row">{{l.name}}<br><a href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a><br><small>삭제는 만든 사람만 할 수 있습니다.</small></div>{% endfor %}
 <form method="post" action="/admin/logout">'''+C+'''<button>로그아웃</button></form>'''),
 "apikey": t('''<h1>API 키</h1><p class="row">{{key}}</p><p>지금만 보입니다. 서버에만 보관하세요.</p><p class="row">POST {{base}}api/v1/verify<br>헤더 x-api-key, 본문 {"token": "lf_token 값"}</p><a href="/dashboard">돌아가기</a>'''),
 "view": t('''<h1>{{ad.title}}</h1>{% if image %}<img src="/img/{{ad.id}}" alt="" style="width:100%">{% endif %}<p>{{ad.description}}</p><p><a href="{{ad.url}}" target="_blank" rel="noopener">광고주 사이트 보기</a></p>
 <p class="row" id="st">{{"완료했습니다" if done else "화면을 켜 두세요"}}</p><a href="/l/{{slug}}">목록으로 돌아가기</a>
 <script>const need={{ad.seconds}};let timer={{"null" if done else "true"}};if(timer)timer=setInterval(async()=>{if(document.hidden)return;const r=await fetch("/l/{{slug}}/beat/{{ad.id}}",{method:"POST",body:new URLSearchParams({csrf:"{{csrf}}"})});if(!r.ok)return;const d=await r.json();st.textContent=d.done?"완료했습니다":d.seconds+" / "+need+"초";if(d.done)clearInterval(timer)},5000)</script>'''),
-"message": t('<p><a href="">다시 시도</a></p>'),
-"locker": t('''<style>.box{background:#111c3d;border:1px solid #33457d;border-radius:22px;padding:16px}.head{display:flex;justify-content:space-between;align-items:center;gap:8px}
-.head h1{margin:0;font-size:21px;line-height:1.3;color:#a3e635}.stars{color:#22d3ee;white-space:nowrap;font-weight:700}
-.task{display:flex;gap:14px;align-items:center;margin:10px 0;padding:14px;border:1px solid #33457d;border-radius:14px;background:#19274f;color:#fff;text-decoration:none}
-.num{flex:0 0 46px;height:46px;border-radius:50%;background:#22d3ee;color:#0b1430;display:flex;align-items:center;justify-content:center;font-weight:800;object-fit:cover}
-.task b{display:block}.task small{display:block}.arrow{margin-left:auto;font-size:28px}.task.done{border-color:#a3e635}.task.done .num{background:#a3e635}
-.claim{width:100%;padding:18px;font-size:18px}.claim.locked{background:#26345f;color:#cfd7ee}</style>
-<div class="box"><div class="head"><h1>COMPLETE TASKS<br>TO CONTINUE</h1><span class="stars">{% for n in range(total) %}{{"★" if n < done|length else "☆"}}{% endfor %} {{done|length}} / {{total}}</span></div>
+"message": t('''<nav class="top"><a class="brand plain" href="/">LootForge</a><div class="links"><a class="plain" href="/login">{{L.nav_login}}</a><a class="cta" href="/signup">{{L.nav_signup}}</a></div></nav>
+<p><a href="javascript:history.back()">{{L.retry}}</a></p>'''),
+"locker": t('''<style>.box{background:var(--panel);border:1px solid var(--border);border-radius:22px;padding:16px}.head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.head h1{margin:0;font-size:21px;line-height:1.3;color:var(--lime)}.stars{color:var(--gold);white-space:nowrap;font-weight:700}
+.task{display:flex;gap:14px;align-items:center;margin:10px 0;padding:14px;border:1px solid var(--border);border-radius:14px;background:#17151f;color:var(--text);text-decoration:none}
+.num{flex:0 0 46px;height:46px;border-radius:50%;background:var(--gold);color:#1a1300;display:flex;align-items:center;justify-content:center;font-weight:800;object-fit:cover}
+.task b{display:block}.task small{display:block}.arrow{margin-left:auto;font-size:28px}.task.done{border-color:var(--lime)}.task.done .num{background:var(--lime);color:#0b1430}
+.claim{width:100%;padding:18px;font-size:18px}.claim.locked{background:#26242f;color:#9b96a8}</style>
+<div class="box"><div class="head"><h1>{{L.tasks}}<br>{{L.to_continue}}</h1><span class="stars">{% for n in range(total) %}{{"★" if n < done|length else "☆"}}{% endfor %} {{done|length}} / {{total}}</span></div>
 {% for a in ads %}<a class="task {{'done' if a.id in done}}" {% if a.id not in done %}href="/l/{{slug}}/go/{{a.id}}" target="_blank" rel="noopener"{% endif %}>
 {% if a.id in imgs %}<img class="num" src="/img/{{a.id}}" alt="">{% else %}<span class="num">{{loop.index}}</span>{% endif %}
-<span><b>{{a.title}}</b><small>{{a.description}}</small><small>⏱ ~{{a.seconds}} sec</small></span><span class="arrow">{{"✓" if a.id in done else "›"}}</span></a>{% endfor %}
-<form method="post" action="/l/{{slug}}/claim">'''+C+'''<button class="claim {{'locked' if done|length < total}}">{{"🔒 " if done|length < total}}Claim Reward</button></form></div>
+<span><b>{{a.title}}</b><small>{{a.description}}</small><small>⏱ ~{{a.seconds}} {{L.sec}}</small></span><span class="arrow">{{"✓" if a.id in done else "›"}}</span></a>{% endfor %}
+<form method="post" action="/l/{{slug}}/claim">'''+C+'''<button class="claim {{'locked' if done|length < total}}">{{"🔒 " if done|length < total}}{{L.claim}}</button></form></div>
 <script>let left=false;document.addEventListener("visibilitychange",()=>{if(document.hidden)left=true;else if(left)location.replace("/l/{{slug}}")})</script>''')})
 TEMPLATES.update({
-"landing": t('<h1>링크 하나로 수익을 만드세요</h1><p>목적지 주소를 잠금 링크로 바꾸고, 방문자가 광고를 완료하면 수익이 쌓입니다.</p><p><a href="/signup">회원가입</a> / <a href="/login">로그인</a></p>'),
-"auth": t('<h1>{{title}}</h1><form method="post">'+C+'<input name="email" type="email" placeholder="이메일" required><input name="password" type="password" placeholder="비밀번호 (10자 이상)" required><button>{{title}}</button></form>'),
+"landing": t('''<nav class="top"><a class="brand plain" href="/">LootForge</a><div class="links">
+<a class="plain" href="/">{{L.nav_home}}</a><a class="plain" href="/login">{{L.nav_login}}</a><a class="cta" href="/signup">{{L.nav_signup}}</a></div></nav>
+<div class="hero"><h1>{{L.hero1}}<br><span class="g">{{L.hero2}}</span></h1><p>{{L.hero_sub}}</p>
+<div class="cta"><a class="primary" href="/signup">{{L.nav_signup}}</a><a class="ghost" href="/login">{{L.btn_explore}}</a></div></div>'''),
+"auth": t('''<nav class="top"><a class="brand plain" href="/">LootForge</a><div class="links"><a class="plain" href="/">{{L.nav_home}}</a></div></nav>
+<h1>{{title}}</h1><form method="post" action="{{action}}">'''+C+'''<input name="email" type="email" placeholder="{{L.email}}" required><input name="password" type="password" placeholder="{{L.password}}" required><button>{{title}}</button></form>'''),
 "dash": t('''<h1>내 대시보드</h1><p class="row">확정 수익 ${{"%.4f"|format(earned)}}<br>출금 가능 ${{"%.4f"|format(free)}}</p>
 <h2>최근 14일 퍼블리셔 수익 (UTC)</h2><div class="row" style="display:flex;align-items:flex-end;gap:3px;height:150px">{% for d,v,h in bars %}<div title="{{d}} ${{v}}" style="flex:1;height:{{h}}%;min-height:2px;background:#22d3ee"></div>{% endfor %}</div><small>{{bars[0][0]}}부터 {{bars[-1][0]}}까지, 최고 ${{"%.4f"|format(bars|map(attribute="1")|max)}}</small><h2>링크 만들기</h2><form method="post" action="/dashboard/links">'''+C+'''<input name="name" placeholder="링크 이름" required><input name="target" type="url" placeholder="목적지 URL" required><input name="required" type="number" value="1" min="1" max="10" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><button>링크 만들기</button></form>
 {% for l,v,d,m in rows %}<div class="row">{{l.name}}<br><a href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a><br><small>방문자 {{v}}명, 광고 완료 {{d}}건, 전환율 {{(100*d/(v*l.required))|round(1) if v else 0}}%, 수익 ${{"%.4f"|format(m)}}</small><form method="post" action="/dashboard/links/{{l.id}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><label><input type="checkbox" required style="width:auto"> 삭제 확인</label> <button>링크 삭제</button></form></div>{% else %}<p>첫 링크를 만들어 보세요.</p>{% endfor %}
