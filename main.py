@@ -73,6 +73,24 @@ MIN_SECONDS = int(os.getenv("MIN_AD_SECONDS", "10"))  # 클릭 후 이 시간보
 FAIL_MSG = "광고를 완료하지 못했습니다. 다시 시도해 주세요."
 hits: dict[str, list[float]] = {}
 
+class ViewProgress(Base):
+    __tablename__ = "view_progress"
+    session_id: Mapped[str] = mapped_column(ForeignKey("monetization_sessions.id"), primary_key=True)
+    ad_id: Mapped[int] = mapped_column(ForeignKey("advertisements.id"), primary_key=True)
+    last: Mapped[float]; seconds: Mapped[float]
+class ApiKey(Base):
+    __tablename__ = "api_keys"
+    user_id: Mapped[int] = mapped_column(primary_key=True); hash: Mapped[str] = mapped_column(unique=True)
+class PassToken(Base):
+    __tablename__ = "pass_tokens"
+    hash: Mapped[str] = mapped_column(primary_key=True); user_id: Mapped[int]; link_id: Mapped[int]
+    expires: Mapped[int]; used: Mapped[bool] = mapped_column(default=False)
+
+class DeletedLink(Base):  # 수익 기록 보존을 위해 숨김 처리
+    __tablename__ = "deleted_links"
+    link_id: Mapped[int] = mapped_column(ForeignKey("links.id"), primary_key=True)
+def alive(): return Link.id.not_in(select(DeletedLink.link_id))
+
 def client_info(req):
     country = req.headers.get(os.getenv("COUNTRY_HEADER", "cf-ipcountry"), "").upper()
     mobile = re.search("Mobi|Android|iPhone|iPad", req.headers.get("user-agent", ""))
@@ -143,13 +161,13 @@ def refuse(code, msg): return Response(msg, code, headers={"Retry-After": "60"} 
 @app.middleware("http")
 async def guard(req: Request, call_next):
     path, ip = req.url.path, req.headers.get("cf-connecting-ip") or req.client.host
-    if req.method == "POST":
+    if req.method == "POST" and not path.startswith("/api/v1/"):
         size = req.headers.get("content-length", "")
         if not size.isdigit(): return refuse(411, "Content-Length가 필요합니다")
         if int(size) > MAX_BODY: return refuse(413, "요청이 너무 큽니다")
     # 광고업체 알림(서명 검증)과 상태 확인은 횟수 제한에서 제외
-    if path != "/health" and not path.startswith("/api/v1/webhooks/"):
-        if over(ip, RATE_LIMIT) or (req.method == "POST" and over("p:" + ip, POST_LIMIT)):
+    if path != "/health" and not path.startswith("/api/v1/webhooks/") and not path.startswith("/api/v1/links") and path != "/api/v1/verify":
+        if over(ip, RATE_LIMIT) or (req.method == "POST" and "/beat/" not in path and path != "/api/v1/verify" and over("p:" + ip, POST_LIMIT)):
             return refuse(429, "요청이 너무 많습니다. 1분 뒤에 다시 시도해 주세요.")
     res = await call_next(req)
     res.headers.update({"X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff"})
@@ -214,7 +232,7 @@ def dash(req: Request, a=Depends(admin), s: Session = Depends(db)):
     gross, pub = s.execute(select(func.coalesce(func.sum(Ledger.gross_micros), 0), func.coalesce(func.sum(Ledger.publisher_micros), 0))).one()
     meta = {x.ad_id: x for x in s.scalars(select(AdMeta))}
     ads = [x for x in s.scalars(select(Ad).order_by(Ad.id)) if not (x.id in meta and meta[x.id].deleted)]
-    return page(req, "admin", ads=ads, meta=meta, links=s.scalars(select(Link)).all(), done=done,
+    return page(req, "admin", ads=ads, meta=meta, links=s.scalars(select(Link).where(alive())).all(), done=done,
                 gross=gross/1e6, pub=pub/1e6, base=str(req.base_url), bars=chart(s))
 @app.post("/admin/ads")
 async def add_ad(a=Depends(admin), f=Depends(form), s: Session = Depends(db)):
@@ -253,7 +271,7 @@ def add_link(a=Depends(admin), f=Depends(form), s: Session = Depends(db)):
     return go("/admin")
 
 def visit_for(req, s, slug):
-    link = s.scalar(select(Link).where(Link.slug == slug))
+    link = s.scalar(select(Link).where(Link.slug == slug, alive()))
     if not link: raise HTTPException(404, "링크가 없습니다")
     if not allowed(s.get(LinkRule, link.id), req): raise HTTPException(403, "이 국가 또는 기기에서는 이용할 수 없는 링크입니다")
     who = req.session.setdefault("visitor", secrets.token_urlsafe(24))
@@ -293,7 +311,31 @@ def open_ad(slug: str, ad_id: int, req: Request, s: Session = Depends(db)):
     if ad_id not in ids or not ad: raise HTTPException(404)
     if not s.get(AdClick, (v.id, ad_id)):
         s.add(AdClick(session_id=v.id, ad_id=ad_id, ts=int(time.time()))); s.commit()
+    if ad.offer_id.startswith("view-"): return go(f"/l/{slug}/view/{ad_id}")
     return go(ad.url.replace("{session_id}", quote(v.id)))
+@app.get("/l/{slug}/view/{ad_id}")
+def view_ad(slug: str, ad_id: int, req: Request, s: Session = Depends(db)):
+    link, v, ids, done = visit_for(req, s, slug)
+    ad = s.get(Ad, ad_id)
+    if ad_id not in ids or not ad or not ad.offer_id.startswith("view-"): raise HTTPException(404)
+    p = s.get(ViewProgress, (v.id, ad_id))
+    if not p: p = ViewProgress(session_id=v.id, ad_id=ad_id, last=time.time(), seconds=0); s.add(p); s.commit()
+    x = s.get(AdMeta, ad_id)
+    return page(req, "view", ad=ad, slug=slug, image=bool(x and x.image), done=ad_id in done, have=int(p.seconds))
+@app.post("/l/{slug}/beat/{ad_id}")
+def beat(slug: str, ad_id: int, req: Request, f=Depends(form), s: Session = Depends(db)):
+    link, v, ids, done = visit_for(req, s, slug)
+    ad, p = s.get(Ad, ad_id), s.get(ViewProgress, (v.id, ad_id), with_for_update=True)
+    if ad_id not in ids or not p or not ad.offer_id.startswith("view-"): raise HTTPException(404)
+    now = time.time(); gap = now - p.last
+    if 0 < gap <= 8: p.seconds += min(gap, 6)  # 화면을 벗어난 긴 공백은 세지 않음
+    p.last = now
+    finished = ad_id in done or p.seconds >= ad.seconds
+    if finished and ad_id not in done: s.add(Completion(transaction_id=f"view:{v.id}:{ad_id}", session_id=v.id, ad_id=ad_id))
+    try: s.commit()
+    except IntegrityError: s.rollback()
+    return {"done": finished, "seconds": int(p.seconds)}
+
 @app.post("/l/{slug}/claim")
 def claim(slug: str, req: Request, f=Depends(form), s: Session = Depends(db)):
     link, v, ids, done = visit_for(req, s, slug)
@@ -310,7 +352,13 @@ def unlock(slug: str, raw: str, req: Request, s: Session = Depends(db)):
     link, v, _, _ = visit_for(req, s, slug)
     used = s.execute(update(Token).where(Token.hash == sha(raw), Token.session_id == v.id, Token.used.is_(False), Token.expires > int(time.time())).values(used=True))
     if used.rowcount != 1: raise HTTPException(403, "만료되었거나 사용한 토큰입니다")
-    s.commit(); return go(link.target)
+    target, owner = link.target, s.get(Owner, link.id)
+    if owner and s.get(ApiKey, owner.user_id):
+        pass_raw = secrets.token_urlsafe(32)
+        s.add(PassToken(hash=sha(pass_raw), user_id=owner.user_id, link_id=link.id, expires=int(time.time()) + 300))
+        u = urlparse(target)
+        target = u._replace(query=(u.query + "&" if u.query else "") + "lf_token=" + pass_raw).geturl()
+    s.commit(); return go(target)
 
 @app.post("/api/v1/webhooks/offers/custom")
 async def postback(req: Request, s: Session = Depends(db)):
@@ -389,7 +437,7 @@ def balance(s, uid):
 @router.get("/dashboard")
 def dashboard(req: Request, u=Depends(user), s: Session = Depends(db)):
     rows = []
-    for l in s.scalars(select(Link).join(Owner, Owner.link_id == Link.id).where(Owner.user_id == u.id)):
+    for l in s.scalars(select(Link).join(Owner, Owner.link_id == Link.id).where(Owner.user_id == u.id, alive())):
         visits = s.scalar(select(func.count()).select_from(Visit).where(Visit.link_id == l.id))
         done, money = s.execute(select(func.count(Completion.id), func.coalesce(func.sum(Ledger.publisher_micros), 0))
             .select_from(Completion).join(Visit).outerjoin(Ledger).where(Visit.link_id == l.id)).one()
@@ -422,6 +470,64 @@ def decide(pid: int, action: str, a=Depends(admin), f=Depends(form), s: Session 
     p.status = action; s.commit(); return go("/admin/payouts")
 
 Base.metadata.create_all(engine)
+@router.post("/dashboard/apikey")
+def make_key(req: Request, u=Depends(user), f=Depends(form), s: Session = Depends(db)):
+    raw = "lf_" + secrets.token_urlsafe(32)
+    s.merge(ApiKey(user_id=u.id, hash=sha(raw))); s.commit()
+    return page(req, "apikey", key=raw, base=str(req.base_url))
+
+def key_user(req: Request, s: Session = Depends(db)):
+    k = s.scalar(select(ApiKey).where(ApiKey.hash == sha(req.headers.get("x-api-key", ""))))
+    if not k: raise HTTPException(401, "invalid_api_key")
+    return k.user_id
+
+@router.get("/api/v1/links")
+def api_list_links(uid=Depends(key_user), s: Session = Depends(db)):
+    out = []
+    for l in s.scalars(select(Link).join(Owner, Owner.link_id == Link.id).where(Owner.user_id == uid, alive())):
+        visits = s.scalar(select(func.count()).select_from(Visit).where(Visit.link_id == l.id))
+        done, money = s.execute(select(func.count(Completion.id), func.coalesce(func.sum(Ledger.publisher_micros), 0))
+            .select_from(Completion).join(Visit).outerjoin(Ledger).where(Visit.link_id == l.id)).one()
+        out.append({"id": l.id, "name": l.name, "slug": l.slug, "url": f"/l/{l.slug}", "target": l.target,
+                    "required": l.required, "visits": visits, "completions": done, "revenue_usd": round(money / 1e6, 6)})
+    return {"links": out}
+
+@router.post("/api/v1/links")
+async def api_create_link(req: Request, uid=Depends(key_user), s: Session = Depends(db)):
+    try: d = await req.json()
+    except Exception: raise HTTPException(400, "invalid_json")
+    name, target = str(d.get("name", ""))[:200], str(d.get("target", ""))
+    required = max(1, min(10, int(d.get("required", 1))))
+    countries = ",".join(c.strip().upper() for c in str(d.get("countries", "")).split(",") if c.strip())
+    devices = str(d.get("devices", ""))
+    if not name or devices not in ("", "mobile", "desktop") or any(len(c) != 2 for c in countries.split(",") if c):
+        raise HTTPException(400, "invalid_fields")
+    l = Link(name=name, slug=secrets.token_urlsafe(6), target=web_url(target), required=required)
+    s.add(l); s.flush(); s.add(Owner(link_id=l.id, user_id=uid)); s.add(LinkRule(link_id=l.id, countries=countries, devices=devices)); s.commit()
+    return {"id": l.id, "slug": l.slug, "url": f"/l/{l.slug}"}
+
+@router.post("/api/v1/verify")
+async def verify(req: Request, s: Session = Depends(db)):
+    k = s.scalar(select(ApiKey).where(ApiKey.hash == sha(req.headers.get("x-api-key", ""))))
+    if not k: raise HTTPException(401, "invalid_api_key")
+    try: token = str((await req.json())["token"])
+    except (ValueError, KeyError, TypeError): raise HTTPException(400, "token_required")
+    q = (PassToken.hash == sha(token), PassToken.user_id == k.user_id)
+    r = s.execute(update(PassToken).where(*q, PassToken.used.is_(False), PassToken.expires > int(time.time())).values(used=True))
+    if r.rowcount != 1: s.rollback(); return {"valid": False}
+    link_id = s.scalar(select(PassToken.link_id).where(*q)); s.commit()
+    return {"valid": True, "link": s.get(Link, link_id).slug}
+
+@router.post("/dashboard/links/{link_id}/delete")
+def delete_own(link_id: int, u=Depends(user), f=Depends(form), s: Session = Depends(db)):
+    o = s.get(Owner, link_id)
+    if not o or o.user_id != u.id: raise HTTPException(404, "링크가 없습니다")
+    s.merge(DeletedLink(link_id=link_id)); s.commit(); return go("/dashboard")
+@router.post("/admin/links/{link_id}/delete")
+def delete_any(link_id: int, a=Depends(admin), f=Depends(form), s: Session = Depends(db)):
+    if not s.get(Link, link_id): raise HTTPException(404, "링크가 없습니다")
+    s.merge(DeletedLink(link_id=link_id)); s.commit(); return go("/admin")
+
 app.include_router(router)
 
 # ===== 화면 =====
@@ -430,7 +536,15 @@ BASE = """<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewp
 .row{background:#16224a;border:1px solid #2a3a6e;border-radius:12px;padding:14px;margin:10px 0;overflow-wrap:anywhere}.done{border-color:#a3e635}
 small{color:#aab4cf}a{color:#22d3ee}select,input{width:100%;padding:10px;margin:4px 0;border-radius:8px;border:1px solid #2a3a6e;background:#0b1430;color:#fff}
 button{background:#a3e635;color:#0b1430;border:0;border-radius:8px;padding:10px 16px;font-weight:700;cursor:pointer}button:disabled{background:#4b5570;cursor:default}
-progress{width:100%;accent-color:#a3e635}</style><main>{% if error %}<p class="row">{{error}}</p>{% endif %}{% block body %}{% endblock %}</main></html>"""
+progress{width:100%;accent-color:#a3e635}</style><main>{% if error %}<p class="row">{{error}}</p>{% endif %}{% block body %}{% endblock %}<script>(()=>{const hs=[...document.querySelectorAll("main h2")];if(hs.length<2)return;
+const nav=document.createElement("nav");nav.style.cssText="display:flex;gap:6px;overflow-x:auto;margin:12px 0";hs[0].before(nav);
+const out=document.querySelector('form[action="/logout"],form[action="/admin/logout"]');
+const tabs=hs.map((h,i)=>{const box=document.createElement("section");let n=h.nextSibling;h.before(box);box.append(h);
+while(n&&n!==out&&n.nodeName!=="H2"&&n.nodeName!=="SCRIPT"){const next=n.nextSibling;box.append(n);n=next}
+const b=document.createElement("button");b.type="button";b.textContent=h.textContent.startsWith("최근")?"통계":h.textContent;b.style.whiteSpace="nowrap";b.onclick=()=>show(i);nav.append(b);return[box,b]});
+const key="tab:"+location.pathname;
+function show(i){tabs.forEach(([box,b],j)=>{box.hidden=i!==j;b.style.opacity=i===j?1:.45});try{sessionStorage.setItem(key,i)}catch(e){}}
+let start=0;try{start=+sessionStorage.getItem(key)||0}catch(e){}show(start<tabs.length?start:0)})()</script></main></html>"""
 def t(body): return '{% extends "base" %}{% block body %}' + body + '{% endblock %}'
 C = '<input type="hidden" name="csrf" value="{{csrf}}">'
 TEMPLATES.update({"base": BASE,
@@ -438,12 +552,16 @@ TEMPLATES.update({"base": BASE,
 "password": t('<h1>비밀번호 변경</h1><form method="post">'+C+'<input name="password" type="password" placeholder="새 비밀번호 (10자 이상)" required><button>변경하기</button></form>'),
 "admin": t('''<h1>관리자</h1><p class="row">총 수익 ${{"%.4f"|format(gross)}}, 퍼블리셔 몫 ${{"%.4f"|format(pub)}}</p>
 <h2>최근 14일 퍼블리셔 수익 (UTC)</h2><div class="row" style="display:flex;align-items:flex-end;gap:3px;height:150px">{% for d,v,h in bars %}<div title="{{d}} ${{v}}" style="flex:1;height:{{h}}%;min-height:2px;background:#22d3ee"></div>{% endfor %}</div><small>{{bars[0][0]}}부터 {{bars[-1][0]}}까지, 최고 ${{"%.4f"|format(bars|map(attribute="1")|max)}}</small><p><a href="/admin/payouts">출금 관리</a></p><h2>광고 등록</h2><form method="post" action="/admin/ads" enctype="multipart/form-data">'''+C+'''<input name="title" placeholder="광고 제목" required><input name="description" placeholder="설명" required>
-<input name="url" type="url" placeholder="광고 URL (세션 자리에 {session_id})" required><input name="offer_id" placeholder="Offer ID (타이머 완료는 timer-1)" required><input name="seconds" type="number" value="60" min="1" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><label>이미지 (500KB 이하)<input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label><button>광고 등록</button></form>
+<input name="url" type="url" placeholder="광고 URL (세션 자리에 {session_id})" required><input name="offer_id" placeholder="Offer ID (timer-1 타이머, view-1 사이트 안 광고)" required><input name="seconds" type="number" value="60" min="1" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><label>이미지 (500KB 이하)<input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label><button>광고 등록</button></form>
 {% for a in ads %}<div class="row">{{a.title}}<br><small>{{a.offer_id}}, 완료 {{done.get(a.id,0)}}회, {{"노출 중" if a.active else "꺼짐"}}</small>
 <form method="post" action="/admin/ads/{{a.id}}/toggle">'''+C+'''<button>{{"끄기" if a.active else "켜기"}}</button></form><details><summary>수정</summary><form method="post" action="/admin/ads/{{a.id}}/edit" enctype="multipart/form-data">'''+C+'''<input name="title" value="{{a.title}}" required><input name="description" value="{{a.description}}" required><input name="url" type="url" value="{{a.url}}" required><input name="seconds" type="number" min="1" value="{{a.seconds}}" required><input name="countries" value="{{meta[a.id].countries if a.id in meta else ''}}" placeholder="허용 국가"><select name="devices">{% for val,label in [("","모든 기기"),("mobile","모바일만"),("desktop","PC만")] %}<option value="{{val}}" {{"selected" if a.id in meta and meta[a.id].devices==val}}>{{label}}</option>{% endfor %}</select><label>이미지 (500KB 이하)<input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label><button>저장</button></form></details><form method="post" action="/admin/ads/{{a.id}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><label><input type="checkbox" required style="width:auto"> 삭제 확인</label> <button>삭제</button></form></div>{% else %}<p>등록한 광고가 없습니다.</p>{% endfor %}
 <h2>수익 링크 만들기</h2><form method="post" action="/admin/links">'''+C+'''<input name="name" placeholder="링크 이름" required><input name="target" type="url" placeholder="목적지 URL" required><input name="required" type="number" value="1" min="1" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><button>링크 만들기</button></form>
-{% for l in links %}<div class="row">{{l.name}}<br><a href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a></div>{% endfor %}
+{% for l in links %}<div class="row">{{l.name}}<br><a href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a><form method="post" action="/admin/links/{{l.id}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><label><input type="checkbox" required style="width:auto"> 삭제 확인</label> <button>링크 삭제</button></form></div>{% endfor %}
 <form method="post" action="/admin/logout">'''+C+'''<button>로그아웃</button></form>'''),
+"apikey": t('''<h1>API 키</h1><p class="row">{{key}}</p><p>지금만 보입니다. 서버에만 보관하세요.</p><p class="row">POST {{base}}api/v1/verify<br>헤더 x-api-key, 본문 {"token": "lf_token 값"}</p><a href="/dashboard">돌아가기</a>'''),
+"view": t('''<h1>{{ad.title}}</h1>{% if image %}<img src="/img/{{ad.id}}" alt="" style="width:100%">{% endif %}<p>{{ad.description}}</p><p><a href="{{ad.url}}" target="_blank" rel="noopener">광고주 사이트 보기</a></p>
+<p class="row" id="st">{{"완료했습니다" if done else "화면을 켜 두세요"}}</p><a href="/l/{{slug}}">목록으로 돌아가기</a>
+<script>const need={{ad.seconds}};let timer={{"null" if done else "true"}};if(timer)timer=setInterval(async()=>{if(document.hidden)return;const r=await fetch("/l/{{slug}}/beat/{{ad.id}}",{method:"POST",body:new URLSearchParams({csrf:"{{csrf}}"})});if(!r.ok)return;const d=await r.json();st.textContent=d.done?"완료했습니다":d.seconds+" / "+need+"초";if(d.done)clearInterval(timer)},5000)</script>'''),
 "message": t('<p><a href="">다시 시도</a></p>'),
 "locker": t('''<style>.box{background:#111c3d;border:1px solid #33457d;border-radius:22px;padding:16px}.head{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .head h1{margin:0;font-size:21px;line-height:1.3;color:#a3e635}.stars{color:#22d3ee;white-space:nowrap;font-weight:700}
@@ -462,9 +580,9 @@ TEMPLATES.update({
 "auth": t('<h1>{{title}}</h1><form method="post">'+C+'<input name="email" type="email" placeholder="이메일" required><input name="password" type="password" placeholder="비밀번호 (10자 이상)" required><button>{{title}}</button></form>'),
 "dash": t('''<h1>내 대시보드</h1><p class="row">확정 수익 ${{"%.4f"|format(earned)}}<br>출금 가능 ${{"%.4f"|format(free)}}</p>
 <h2>최근 14일 퍼블리셔 수익 (UTC)</h2><div class="row" style="display:flex;align-items:flex-end;gap:3px;height:150px">{% for d,v,h in bars %}<div title="{{d}} ${{v}}" style="flex:1;height:{{h}}%;min-height:2px;background:#22d3ee"></div>{% endfor %}</div><small>{{bars[0][0]}}부터 {{bars[-1][0]}}까지, 최고 ${{"%.4f"|format(bars|map(attribute="1")|max)}}</small><h2>링크 만들기</h2><form method="post" action="/dashboard/links">'''+C+'''<input name="name" placeholder="링크 이름" required><input name="target" type="url" placeholder="목적지 URL" required><input name="required" type="number" value="1" min="1" max="10" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><button>링크 만들기</button></form>
-{% for l,v,d,m in rows %}<div class="row">{{l.name}}<br><a href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a><br><small>방문자 {{v}}명, 광고 완료 {{d}}건, 전환율 {{(100*d/(v*l.required))|round(1) if v else 0}}%, 수익 ${{"%.4f"|format(m)}}</small></div>{% else %}<p>첫 링크를 만들어 보세요.</p>{% endfor %}
+{% for l,v,d,m in rows %}<div class="row">{{l.name}}<br><a href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a><br><small>방문자 {{v}}명, 광고 완료 {{d}}건, 전환율 {{(100*d/(v*l.required))|round(1) if v else 0}}%, 수익 ${{"%.4f"|format(m)}}</small><form method="post" action="/dashboard/links/{{l.id}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><label><input type="checkbox" required style="width:auto"> 삭제 확인</label> <button>링크 삭제</button></form></div>{% else %}<p>첫 링크를 만들어 보세요.</p>{% endfor %}
 <h2>출금</h2><form method="post" action="/dashboard/payouts">'''+C+'''<input name="method" placeholder="받을 방법 (예: PayPal 이메일)" required><button {{"disabled" if free < 5}}>전액 출금 신청 (최소 $5)</button></form>
 {% for p in payouts %}<div class="row">${{"%.2f"|format(p.micros/1e6)}} {{status[p.status]}}</div>{% endfor %}
-<form method="post" action="/logout">'''+C+'<button>로그아웃</button></form>'),
+<h2>API 키</h2><p>GET/POST {{base}}api/v1/links (헤더 x-api-key)</p><form method="post" action="/dashboard/apikey">'''+C+'''<button>API 키 새로 발급</button></form><form method="post" action="/logout">'''+C+'<button>로그아웃</button></form>'),
 "payouts": t('''<h1>출금 관리</h1><p><a href="/admin">관리자 홈</a></p>{% for p,email in rows %}<div class="row">{{email}}: ${{"%.2f"|format(p.micros/1e6)}}<br><small>{{p.method}}, {{status[p.status]}}</small>
 {% for act,label in [("approved","승인"),("paid","지급 완료 처리"),("rejected","거절")] %}{% if (p.status=="pending" and act!="paid") or (p.status=="approved" and act!="approved") %}<form method="post" action="/admin/payouts/{{p.id}}/{{act}}">'''+C+'''<button>{{label}}</button></form>{% endif %}{% endfor %}</div>{% else %}<p>신청이 없습니다.</p>{% endfor %}''')})
