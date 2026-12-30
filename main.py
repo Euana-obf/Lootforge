@@ -89,6 +89,11 @@ class PassToken(Base):
     hash: Mapped[str] = mapped_column(primary_key=True); user_id: Mapped[int]; link_id: Mapped[int]
     expires: Mapped[int]; used: Mapped[bool] = mapped_column(default=False)
 
+class RedeemCode(Base):  # 광고 시청 없이 바로 통과시키는 코드 (LootLabs의 "Redeem your code"에 대응)
+    __tablename__ = "redeem_codes"
+    hash: Mapped[str] = mapped_column(primary_key=True); link_id: Mapped[int] = mapped_column(ForeignKey("links.id"), index=True)
+    used: Mapped[bool] = mapped_column(default=False)
+
 class DeletedLink(Base):  # 수익 기록 보존을 위해 숨김 처리
     __tablename__ = "deleted_links"
     link_id: Mapped[int] = mapped_column(ForeignKey("links.id"), primary_key=True)
@@ -117,13 +122,29 @@ EN = {
     "login_fail": "Login failed. Check your details or try again in 15 minutes.",
     "tasks": "COMPLETE TASKS", "to_continue": "TO CONTINUE", "claim": "Claim Reward",
     "need_all": "Please complete all tasks.", "retry": "Try again", "sec": "sec",
+    "feat_title": "Why creators use ForgeLink",
+    "feat1_t": "Random ad draw", "feat1_d": "Each visitor gets a fresh, random set of ads from your pool — not the same few every time.",
+    "feat2_t": "Built-in anti-bypass", "feat2_d": "Signed postbacks, one-time unlock tokens, and server-side timing checks keep rewards honest.",
+    "feat3_t": "Targeting", "feat3_d": "Limit any ad or link by country or device so the right audience sees the right offer.",
+    "feat4_t": "Clear payouts", "feat4_d": "Track visits, completions and revenue per link, then request a payout from your dashboard.",
+    "how_title": "How it works", "how_body": "Create a ForgeLink, point it at your destination, and share it. Visitors complete the tasks you set before they're redirected — you get paid for every completed ad.",
+    "footer_note": "Built with LootForge.",
+    "redeem_label": "Redeem your code", "redeem_ph": "Enter your code", "redeem_btn": "Redeem", "or_word": "or",
 }
 TR = {
 "ko": {"nav_home":"홈","nav_login":"로그인","nav_signup":"회원가입","hero1":"당신은 만들고,","hero2":"우리는 수익화합니다.",
 "hero_sub":"아무 링크나 보상형 잠금 링크로 바꾸세요. 광고와 정산은 저희가 맡습니다.","btn_explore":"둘러보기","email":"이메일",
 "password":"비밀번호 (10자 이상)","signup_title":"회원가입","login_title":"로그인","signup_need":"이메일과 10자 이상 비밀번호를 입력하세요.",
 "signup_dupe":"이미 가입된 이메일입니다.","login_fail":"로그인할 수 없습니다. 정보를 확인하거나 15분 뒤 시도하세요.",
-"tasks":"작업을 완료하고","to_continue":"계속 진행하세요","claim":"보상 받기","need_all":"광고를 모두 시청해 주십시오.","retry":"다시 시도","sec":"초"},
+"tasks":"작업을 완료하고","to_continue":"계속 진행하세요","claim":"보상 받기","need_all":"광고를 모두 시청해 주십시오.","retry":"다시 시도","sec":"초",
+"feat_title":"크리에이터가 ForgeLink를 쓰는 이유",
+"feat1_t":"무작위 광고 뽑기","feat1_d":"방문자마다 등록된 광고 중 무작위로 뽑아 보여줘서, 매번 똑같은 몇 개만 반복되지 않습니다.",
+"feat2_t":"내장된 안티 바이패스","feat2_d":"서명된 완료 알림, 일회용 잠금 해제 토큰, 서버 시간 검증으로 보상이 정직하게 지급됩니다.",
+"feat3_t":"국가·기기 타겟팅","feat3_d":"광고나 링크별로 국가나 기기를 제한해서 원하는 대상에게만 보여줄 수 있습니다.",
+"feat4_t":"명확한 정산","feat4_d":"링크별 방문자·완료·수익을 확인하고, 대시보드에서 바로 출금을 신청하세요.",
+"how_title":"이렇게 작동합니다","how_body":"ForgeLink를 만들고 목적지를 정해 공유하세요. 방문자가 정해진 작업을 완료해야 이동하고, 완료된 광고마다 수익이 쌓입니다.",
+"footer_note":"LootForge로 만들었습니다.",
+"redeem_label":"코드로 바로 받기","redeem_ph":"코드를 입력하세요","redeem_btn":"코드 사용","or_word":"또는"},
 "ja": {"nav_home":"ホーム","nav_login":"ログイン","nav_signup":"新規登録","hero1":"あなたが作り、","hero2":"私たちが収益化する。",
 "hero_sub":"どんなリンクも報酬ロック付きリンクに。広告と支払いはお任せください。","btn_explore":"探す","email":"メールアドレス",
 "password":"パスワード（10文字以上）","signup_title":"新規登録","login_title":"ログイン","signup_need":"有効なメールアドレスと10文字以上のパスワードを入力してください。",
@@ -429,6 +450,11 @@ def beat(slug: str, ad_id: int, req: Request, f=Depends(form), s: Session = Depe
     except IntegrityError: s.rollback()
     return {"done": finished, "seconds": int(p.seconds)}
 
+def issue_unlock(s, session_id):
+    raw = secrets.token_urlsafe(32)
+    s.add(Token(hash=sha(raw), session_id=session_id, expires=int(time.time()) + 120))
+    return raw
+
 @app.post("/l/{slug}/claim")
 def claim(slug: str, req: Request, f=Depends(form), s: Session = Depends(db)):
     link, v, ids, done = visit_for(req, s, slug)
@@ -438,8 +464,21 @@ def claim(slug: str, req: Request, f=Depends(form), s: Session = Depends(db)):
         res = page(req, "locker", error=msg, imgs=imgs, slug=slug, ads=[s.get(Ad, i) for i in ids], done=done, total=len(ids))
         res.status_code = 403
         return res
-    raw = secrets.token_urlsafe(32)
-    s.add(Token(hash=sha(raw), session_id=v.id, expires=int(time.time()) + 120)); s.commit()
+    raw = issue_unlock(s, v.id); s.commit()
+    return go(f"/l/{slug}/unlock/{raw}")
+@app.post("/l/{slug}/redeem")
+def redeem(slug: str, req: Request, f=Depends(form), s: Session = Depends(db)):
+    link, v, ids, done = visit_for(req, s, slug)
+    code = str(f.get("code", "")).strip().upper()
+    h = sha(code) if code else ""
+    r = s.execute(update(RedeemCode).where(RedeemCode.hash == h, RedeemCode.link_id == link.id, RedeemCode.used.is_(False)).values(used=True))
+    if r.rowcount != 1:
+        s.rollback()
+        imgs = set(s.scalars(select(AdMeta.ad_id).where(AdMeta.image.is_not(None))))
+        res = page(req, "locker", error="유효하지 않거나 이미 사용된 코드입니다.", imgs=imgs, slug=slug, ads=[s.get(Ad, i) for i in ids], done=done, total=len(ids))
+        res.status_code = 403
+        return res
+    raw = issue_unlock(s, v.id); s.commit()
     return go(f"/l/{slug}/unlock/{raw}")
 @app.get("/l/{slug}/unlock/{raw}")
 def unlock(slug: str, raw: str, req: Request, s: Session = Depends(db)):
@@ -628,28 +667,73 @@ def delete_own(link_id: int, u=Depends(user), f=Depends(form), s: Session = Depe
     o = s.get(Owner, link_id)
     if not o or o.user_id != u.id: raise HTTPException(404, "링크가 없습니다")
     s.merge(DeletedLink(link_id=link_id)); s.commit(); return go("/dashboard")
+
+def gen_codes(s, link_id, count):
+    codes = []
+    for _ in range(count):
+        code = "FL-" + alnum32()[:10].upper()
+        s.add(RedeemCode(hash=sha(code), link_id=link_id)); codes.append(code)
+    return codes
+@router.post("/dashboard/links/{link_id}/codes")
+def make_codes_own(req: Request, link_id: int, u=Depends(user), f=Depends(form), s: Session = Depends(db)):
+    o = s.get(Owner, link_id)
+    if not o or o.user_id != u.id: raise HTTPException(404, "링크가 없습니다")
+    count = max(1, min(20, int(f.get("count", 1))))
+    codes = gen_codes(s, link_id, count); s.commit()
+    return page(req, "codes", codes=codes, back="/dashboard")
+@app.post("/admin/links/{link_id}/codes")
+def make_codes_admin(req: Request, link_id: int, a=Depends(admin), f=Depends(form), s: Session = Depends(db)):
+    if not s.get(Link, link_id): raise HTTPException(404, "링크가 없습니다")
+    count = max(1, min(20, int(f.get("count", 1))))
+    codes = gen_codes(s, link_id, count); s.commit()
+    return page(req, "codes", codes=codes, back="/admin")
 app.include_router(router)
 
 # ===== 화면 =====
 BASE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LootForge</title>
-<style>:root{--bg:#07070b;--panel:#121119;--border:#2a2834;--gold:#f2c230;--lime:#a3e635;--text:#f4f3f7;--muted:#9a97a8}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
-main{max-width:640px;margin:auto;padding:20px}
-.row{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;margin:10px 0;overflow-wrap:anywhere}
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='9' fill='%2307070b'/%3E%3Crect x='11' y='18' width='18' height='13' rx='3' fill='none' stroke='%23f2c230' stroke-width='2.2'/%3E%3Cpath d='M15 18v-4a5 5 0 0 1 10 0v4' fill='none' stroke='%23f2c230' stroke-width='2.2' stroke-linecap='round'/%3E%3Ccircle cx='20' cy='24' r='2' fill='%23a3e635'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>:root{--bg:#07070b;--panel:#121119;--panel2:#17151f;--border:#27242f;--gold:#f2c230;--lime:#a3e635;--text:#f4f3f7;--muted:#9a97a8}
+*{box-sizing:border-box}
+body{margin:0;color:var(--text);font:16px/1.55 "Sora",system-ui,sans-serif;letter-spacing:.1px;
+background:radial-gradient(640px 420px at 85% -8%,rgba(242,194,48,.10),transparent 60%),
+radial-gradient(520px 360px at -10% 15%,rgba(163,230,53,.07),transparent 60%),var(--bg);background-attachment:fixed}
+main{max-width:680px;margin:auto;padding:22px}
+h1,h2,h3{font-family:"Sora",system-ui,sans-serif;font-weight:700;letter-spacing:-.2px}
+.row{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:16px;margin:10px 0;overflow-wrap:anywhere}
 .done{border-color:var(--lime)}small{color:var(--muted)}a{color:var(--gold)}
-select,input{width:100%;padding:10px;margin:4px 0;border-radius:8px;border:1px solid var(--border);background:#0c0c13;color:var(--text)}
-button{background:var(--lime);color:#0b1430;border:0;border-radius:8px;padding:10px 16px;font-weight:700;cursor:pointer}
-button:disabled{background:#3a3945;color:#8a8794;cursor:default}
+select,input{width:100%;padding:11px;margin:4px 0;border-radius:9px;border:1px solid var(--border);background:#0c0c13;color:var(--text);font-family:inherit}
+button{background:var(--lime);color:#0b1430;border:0;border-radius:9px;padding:11px 17px;font-weight:700;cursor:pointer;font-family:inherit;transition:transform .12s ease,box-shadow .12s ease}
+button:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 6px 16px -6px rgba(163,230,53,.45)}
+button:active:not(:disabled){transform:translateY(0) scale(.97);box-shadow:none}button:disabled{background:#3a3945;color:#8a8794;cursor:default}
+input:focus,select:focus{outline:none;border-color:var(--gold)}
 progress{width:100%;accent-color:var(--lime)}
 nav.top{display:flex;align-items:center;justify-content:space-between;padding:4px 0 20px;flex-wrap:wrap;gap:10px}
 nav.top .brand{font-weight:800;font-size:20px}nav.top .links{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
-nav.top a.plain{color:var(--text);text-decoration:none}
-nav.top a.cta{background:var(--gold);color:#1a1300;padding:9px 16px;border-radius:9px;font-weight:700;text-decoration:none}
-.hero{padding:26px 0 10px}.hero h1{font-size:38px;line-height:1.15;margin:0}.hero .g{color:var(--gold)}
+nav.top a.plain{color:var(--text);text-decoration:none;opacity:.85;transition:opacity .15s ease}nav.top a.plain:hover{opacity:1}
+nav.top a.cta{background:var(--gold);color:#1a1300;padding:9px 16px;border-radius:9px;font-weight:700;text-decoration:none;transition:transform .12s ease}
+nav.top a.cta:hover{transform:translateY(-1px)}
+.hero{padding:26px 0 10px;position:relative}
+.hero svg{filter:drop-shadow(0 0 28px rgba(242,194,48,.22))}
+.hero h1{font-size:clamp(30px,7vw,38px);line-height:1.15;margin:0}.hero .g{color:var(--gold)}
 .hero p{color:var(--muted);font-size:17px;margin-top:16px}
 .hero .cta{margin-top:24px;display:flex;gap:12px;flex-wrap:wrap}
 .hero .cta a{text-decoration:none;padding:13px 22px;border-radius:10px;font-weight:700}
 .hero .cta .primary{background:var(--gold);color:#1a1300}.hero .cta .ghost{border:1px solid var(--border);color:var(--text)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:14px 0 22px}
+.stat{background:var(--panel2);border:1px solid var(--border);border-radius:14px;padding:14px;transition:border-color .15s ease}
+.stat:hover{border-color:#3d3a49}
+.stat b{display:block;font-size:22px;color:var(--gold);font-weight:800}.stat span{color:var(--muted);font-size:12.5px}
+main>section{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:18px;margin:14px 0;box-shadow:0 10px 24px -18px rgba(0,0,0,.6)}
+main>section>h2{margin:0 0 12px;font-size:17px}
+nav+h2,main>h1+div.stats+h2{margin-top:18px}
+.link-card{background:var(--panel2);border:1px solid var(--border);border-radius:14px;padding:14px;margin:10px 0;transition:border-color .15s ease,transform .15s ease}
+.link-card:hover{border-color:#3d3a49;transform:translateY(-1px)}
+.link-card .name{font-weight:700}.link-card .url{display:block;color:var(--gold);font-size:13.5px;word-break:break-all;text-decoration:none;margin-top:4px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.chip{background:#0c0c13;border:1px solid var(--border);border-radius:999px;padding:5px 11px;font-size:12.5px;color:var(--muted)}
+.chip b{color:var(--text)}
 </style><main>{% if error %}<p class="row">{{error}}</p>{% endif %}{% block body %}{% endblock %}<script>(()=>{const hs=[...document.querySelectorAll("main h2")];if(hs.length<2)return;
 const nav=document.createElement("nav");nav.style.cssText="display:flex;gap:6px;overflow-x:auto;margin:12px 0";hs[0].before(nav);
 const out=document.querySelector('form[action="/logout"],form[action="/admin/logout"]');
@@ -664,16 +748,21 @@ C = '<input type="hidden" name="csrf" value="{{csrf}}">'
 TEMPLATES.update({"base": BASE,
 "login": t('<h1>LootForge 관리자</h1><form method="post">'+C+'<input name="username" placeholder="아이디" required><input name="password" type="password" placeholder="비밀번호" required><button>로그인</button></form>'),
 "password": t('<h1>비밀번호 변경</h1><form method="post">'+C+'<input name="password" type="password" placeholder="새 비밀번호 (10자 이상)" required><button>변경하기</button></form>'),
-"admin": t('''<h1>관리자</h1><p class="row">총 수익 ${{"%.4f"|format(gross)}}, 퍼블리셔 몫 ${{"%.4f"|format(pub)}}</p>
-<h2>최근 14일 퍼블리셔 수익 (UTC)</h2><div class="row" style="display:flex;align-items:flex-end;gap:3px;height:150px">{% for d,v,h in bars %}<div title="{{d}} ${{v}}" style="flex:1;height:{{h}}%;min-height:2px;background:#22d3ee"></div>{% endfor %}</div><small>{{bars[0][0]}}부터 {{bars[-1][0]}}까지, 최고 ${{"%.4f"|format(bars|map(attribute="1")|max)}}</small><p><a href="/admin/payouts">출금 관리</a></p><h2>광고 등록</h2><form method="post" action="/admin/ads" enctype="multipart/form-data">'''+C+'''<input name="title" placeholder="광고 제목" required><input name="description" placeholder="설명" required>
+"admin": t('''<h1>관리자</h1>
+<div class="stats"><div class="stat"><b>${{"%.4f"|format(gross)}}</b><span>총 수익</span></div><div class="stat"><b>${{"%.4f"|format(pub)}}</b><span>퍼블리셔 몫</span></div></div>
+<h2>최근 14일 퍼블리셔 수익 (UTC)</h2><div style="display:flex;align-items:flex-end;gap:3px;height:120px">{% for d,v,h in bars %}<div title="{{d}} ${{v}}" style="flex:1;height:{{h}}%;min-height:2px;background:var(--gold);border-radius:3px 3px 0 0"></div>{% endfor %}</div><small>{{bars[0][0]}}부터 {{bars[-1][0]}}까지, 최고 ${{"%.4f"|format(bars|map(attribute="1")|max)}}</small>
+<p><a href="/admin/payouts">출금 관리</a></p>
+<h2>광고 등록</h2><form method="post" action="/admin/ads" enctype="multipart/form-data">'''+C+'''<input name="title" placeholder="광고 제목" required><input name="description" placeholder="설명" required>
 <input name="url" type="url" placeholder="광고 URL (세션 자리에 {session_id})" required><input name="offer_id" placeholder="Offer ID (timer-1 타이머, view-1 사이트 안 광고)" required><input name="seconds" type="number" value="60" min="1" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><label>이미지 (500KB 이하)<input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label><button>광고 등록</button></form>
-{% for a in ads %}<div class="row">{{a.title}}<br><small>{{a.offer_id}}, 완료 {{done.get(a.id,0)}}회, {{"노출 중" if a.active else "꺼짐"}}</small>
-<form method="post" action="/admin/ads/{{a.id}}/toggle">'''+C+'''<button>{{"끄기" if a.active else "켜기"}}</button></form><details><summary>수정</summary><form method="post" action="/admin/ads/{{a.id}}/edit" enctype="multipart/form-data">'''+C+'''<input name="title" value="{{a.title}}" required><input name="description" value="{{a.description}}" required><input name="url" type="url" value="{{a.url}}" required><input name="seconds" type="number" min="1" value="{{a.seconds}}" required><input name="countries" value="{{meta[a.id].countries if a.id in meta else ''}}" placeholder="허용 국가"><select name="devices">{% for val,label in [("","모든 기기"),("mobile","모바일만"),("desktop","PC만")] %}<option value="{{val}}" {{"selected" if a.id in meta and meta[a.id].devices==val}}>{{label}}</option>{% endfor %}</select><label>이미지 (500KB 이하)<input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label><button>저장</button></form></details><form method="post" action="/admin/ads/{{a.id}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><label><input type="checkbox" required style="width:auto"> 삭제 확인</label> <button>삭제</button></form></div>{% else %}<p>등록한 광고가 없습니다.</p>{% endfor %}
+{% for a in ads %}<div class="link-card">{{a.title}}<br><div class="chips"><span class="chip"><b>{{a.offer_id}}</b></span><span class="chip">완료 <b>{{done.get(a.id,0)}}</b>회</span><span class="chip">{{"노출 중" if a.active else "꺼짐"}}</span></div>
+<form style="margin-top:10px" method="post" action="/admin/ads/{{a.id}}/toggle">'''+C+'''<button>{{"끄기" if a.active else "켜기"}}</button></form><details><summary>수정</summary><form method="post" action="/admin/ads/{{a.id}}/edit" enctype="multipart/form-data">'''+C+'''<input name="title" value="{{a.title}}" required><input name="description" value="{{a.description}}" required><input name="url" type="url" value="{{a.url}}" required><input name="seconds" type="number" min="1" value="{{a.seconds}}" required><input name="countries" value="{{meta[a.id].countries if a.id in meta else ''}}" placeholder="허용 국가"><select name="devices">{% for val,label in [("","모든 기기"),("mobile","모바일만"),("desktop","PC만")] %}<option value="{{val}}" {{"selected" if a.id in meta and meta[a.id].devices==val}}>{{label}}</option>{% endfor %}</select><label>이미지 (500KB 이하)<input name="image" type="file" accept="image/png,image/jpeg,image/webp"></label><button>저장</button></form></details><form method="post" action="/admin/ads/{{a.id}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><label><input type="checkbox" required style="width:auto"> 삭제 확인</label> <button>삭제</button></form></div>{% else %}<p>등록한 광고가 없습니다.</p>{% endfor %}
 <h2>ForgeLink 만들기</h2><form method="post" action="/admin/links">'''+C+'''<input name="name" placeholder="ForgeLink 이름" required><input name="target" type="url" placeholder="목적지 URL" required><input name="required" type="number" value="1" min="1" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><button>ForgeLink 만들기</button></form>
-{% for l in links %}<div class="row">{{l.name}}<br><a href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a><br><small>삭제는 만든 사람만 할 수 있습니다.</small></div>{% endfor %}
+{% for l in links %}<div class="link-card"><div class="name">{{l.name}}</div><a class="url" href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a><br><small>삭제는 만든 사람만 할 수 있습니다.</small>
+<details style="margin-top:8px"><summary>🔑 코드 발급 (광고 시청 없이 통과)</summary><form method="post" action="/admin/links/{{l.id}}/codes">'''+C+'''<input name="count" type="number" value="1" min="1" max="20"><button>코드 발급</button></form></details></div>{% endfor %}
 <form method="post" action="/admin/logout">'''+C+'''<button>로그아웃</button></form>'''),
 "apikey": t('''<h1>{{"안티 바이패스 API 키" if kind=="antibypass" else "링크 API 키"}}</h1><p class="row">{{key}}</p><p>지금만 보입니다. 서버에만 보관하세요. 링크 API 키와 안티 바이패스 API 키는 서로 다른 키이며 바꿔 쓸 수 없습니다.</p>
 {% if kind=="antibypass" %}<p class="row">POST {{base}}api/v1/verify<br>헤더 x-api-key, 본문 {"token": "lf_token 값"}</p>{% else %}<p class="row">GET/POST {{base}}api/v1/links<br>헤더 x-api-key</p>{% endif %}<a href="/dashboard">돌아가기</a>'''),
+"codes": t('''<h1>발급된 코드</h1><p>지금만 보입니다. 광고 시청 없이 한 번 통과시키는 일회용 코드입니다.</p>{% for c in codes %}<div class="row">{{c}}</div>{% endfor %}<a href="{{back}}">돌아가기</a>'''),
 "view": t('''<h1>{{ad.title}}</h1>{% if image %}<img src="/img/{{ad.id}}" alt="" style="width:100%">{% endif %}<p>{{ad.description}}</p><p><a href="{{ad.url}}" target="_blank" rel="noopener">광고주 사이트 보기</a></p>
 <p class="row" id="st">{{"완료했습니다" if done else "화면을 켜 두세요"}}</p><a href="/l/{{slug}}">목록으로 돌아가기</a>
 <script>const need={{ad.seconds}};let timer={{"null" if done else "true"}};if(timer)timer=setInterval(async()=>{if(document.hidden)return;const r=await fetch("/l/{{slug}}/beat/{{ad.id}}",{method:"POST",body:new URLSearchParams({csrf:"{{csrf}}"})});if(!r.ok)return;const d=await r.json();st.textContent=d.done?"완료했습니다":d.seconds+" / "+need+"초";if(d.done)clearInterval(timer)},5000)</script>'''),
@@ -684,7 +773,13 @@ TEMPLATES.update({"base": BASE,
 .task{display:flex;gap:14px;align-items:center;margin:10px 0;padding:14px;border:1px solid var(--border);border-radius:14px;background:#17151f;color:var(--text);text-decoration:none}
 .num{flex:0 0 46px;height:46px;border-radius:50%;background:var(--gold);color:#1a1300;display:flex;align-items:center;justify-content:center;font-weight:800;object-fit:cover}
 .task b{display:block}.task small{display:block}.arrow{margin-left:auto;font-size:28px}.task.done{border-color:var(--lime)}.task.done .num{background:var(--lime);color:#0b1430}
-.claim{width:100%;padding:18px;font-size:18px}.claim.locked{background:#26242f;color:#9b96a8}</style>
+.claim{width:100%;padding:18px;font-size:18px}.claim.locked{background:#26242f;color:#9b96a8}
+.redeem{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:14px;margin-bottom:14px;display:flex;gap:12px;align-items:center}
+.redeem svg{flex:0 0 34px;width:34px;height:34px}.redeem form{flex:1;display:flex;gap:8px}.redeem input{margin:0}.redeem button{white-space:nowrap}
+.or-row{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12.5px;margin:10px 0}.or-row::before,.or-row::after{content:"";flex:1;height:1px;background:var(--border)}</style>
+<div class="redeem"><svg viewBox="0 0 40 40"><circle cx="14" cy="20" r="8" fill="none" stroke="#f2c230" stroke-width="2.5"/><path d="M20 20h16M30 20v6M35 20v4" fill="none" stroke="#f2c230" stroke-width="2.5" stroke-linecap="round"/></svg>
+<div style="flex:1"><div style="font-weight:700;margin-bottom:6px">{{L.redeem_label}}</div><form method="post" action="/l/{{slug}}/redeem" style="display:flex;gap:8px">'''+C+'''<input name="code" placeholder="{{L.redeem_ph}}" required><button>{{L.redeem_btn}}</button></form></div></div>
+<div class="or-row">{{L.or_word}}</div>
 <div class="box"><div class="head"><h1>{{L.tasks}}<br>{{L.to_continue}}</h1><span class="stars">{% for n in range(total) %}{{"★" if n < done|length else "☆"}}{% endfor %} {{done|length}} / {{total}}</span></div>
 {% for a in ads %}<a class="task {{'done' if a.id in done}}" {% if a.id not in done %}href="/l/{{slug}}/go/{{a.id}}" target="_blank" rel="noopener"{% endif %}>
 {% if a.id in imgs %}<img class="num" src="/img/{{a.id}}" alt="">{% else %}<span class="num">{{loop.index}}</span>{% endif %}
@@ -692,7 +787,14 @@ TEMPLATES.update({"base": BASE,
 <form method="post" action="/l/{{slug}}/claim">'''+C+'''<button class="claim {{'locked' if done|length < total}}">{{"🔒 " if done|length < total}}{{L.claim}}</button></form></div>
 <script>let left=false;document.addEventListener("visibilitychange",()=>{if(document.hidden)left=true;else if(left)location.replace("/l/{{slug}}")})</script>''')})
 TEMPLATES.update({
-"landing": t('''<nav class="top"><a class="brand plain" href="/">LootForge</a><div class="links">
+"landing": t('''<style>.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:18px 0}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:16px;transition:border-color .15s ease,transform .15s ease}
+.card:hover{border-color:#3d3a49;transform:translateY(-2px)}
+.card .ic{width:36px;height:36px;margin-bottom:10px;display:block}.card h3{margin:0 0 6px;font-size:16px;color:var(--gold)}
+.card p{margin:0;color:var(--muted);font-size:14px}.section{margin:34px 0}.section h2{font-size:22px;margin:0 0 6px}
+.section p{color:var(--muted)}footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;color:var(--muted);font-size:13px}
+footer a{margin-right:14px}</style>
+<nav class="top"><a class="brand plain" href="/">LootForge</a><div class="links">
 <a class="plain" href="/">{{L.nav_home}}</a><a class="plain" href="/login">{{L.nav_login}}</a><a class="cta" href="/signup">{{L.nav_signup}}</a></div></nav>
 <div class="hero"><svg width="120" height="120" viewBox="0 0 120 120" style="margin-bottom:8px">
 <circle cx="60" cy="60" r="56" fill="none" stroke="#2a2834" stroke-width="2"/>
@@ -701,14 +803,28 @@ TEMPLATES.update({
 <circle cx="60" cy="70" r="6" fill="#a3e635"/><rect x="57" y="74" width="6" height="10" rx="2" fill="#a3e635"/>
 </svg>
 <h1>{{L.hero1}}<br><span class="g">{{L.hero2}}</span></h1><p>{{L.hero_sub}}</p>
-<div class="cta"><a class="primary" href="/signup">{{L.nav_signup}}</a><a class="ghost" href="/login">{{L.btn_explore}}</a></div></div>'''),
+<div class="cta"><a class="primary" href="/signup">{{L.nav_signup}}</a><a class="ghost" href="/login">{{L.btn_explore}}</a></div></div>
+<div class="section"><h2>{{L.feat_title}}</h2><div class="grid">
+<div class="card"><svg class="ic" viewBox="0 0 40 40"><rect x="7" y="7" width="26" height="26" rx="6" fill="none" stroke="#f2c230" stroke-width="2.5"/><circle cx="15" cy="15" r="2.6" fill="#f2c230"/><circle cx="25" cy="25" r="2.6" fill="#f2c230"/><circle cx="20" cy="20" r="2.6" fill="#a3e635"/></svg><h3>{{L.feat1_t}}</h3><p>{{L.feat1_d}}</p></div>
+<div class="card"><svg class="ic" viewBox="0 0 40 40"><path d="M20 6 L33 12 V20 C33 28 27 33 20 35 C13 33 7 28 7 20 V12 Z" fill="none" stroke="#f2c230" stroke-width="2.5" stroke-linejoin="round"/><path d="M14 20l4 4 8-9" fill="none" stroke="#a3e635" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><h3>{{L.feat2_t}}</h3><p>{{L.feat2_d}}</p></div>
+<div class="card"><svg class="ic" viewBox="0 0 40 40"><circle cx="20" cy="20" r="14" fill="none" stroke="#f2c230" stroke-width="2.5"/><ellipse cx="20" cy="20" rx="6" ry="14" fill="none" stroke="#f2c230" stroke-width="2"/><path d="M6 20h28M8 13h24M8 27h24" fill="none" stroke="#f2c230" stroke-width="2"/></svg><h3>{{L.feat3_t}}</h3><p>{{L.feat3_d}}</p></div>
+<div class="card"><svg class="ic" viewBox="0 0 40 40"><path d="M7 30 L15 20 L22 25 L33 10" fill="none" stroke="#a3e635" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M25 10h8v8" fill="none" stroke="#a3e635" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><h3>{{L.feat4_t}}</h3><p>{{L.feat4_d}}</p></div>
+</div></div>
+<div class="section"><h2>{{L.how_title}}</h2><p>{{L.how_body}}</p>
+<div class="cta"><a class="primary" href="/signup">{{L.nav_signup}}</a></div></div>
+<footer><div><a class="plain" href="/login">{{L.nav_login}}</a><a class="plain" href="/signup">{{L.nav_signup}}</a></div><div>{{L.footer_note}}</div></footer>'''),
 "auth": t('''<nav class="top"><a class="brand plain" href="/">LootForge</a><div class="links"><a class="plain" href="/">{{L.nav_home}}</a></div></nav>
 <h1>{{title}}</h1><form method="post" action="{{action}}">'''+C+'''<input name="email" type="email" placeholder="{{L.email}}" required><input name="password" type="password" placeholder="{{L.password}}" required><button>{{title}}</button></form>'''),
-"dash": t('''<h1>내 대시보드</h1><p class="row">확정 수익 ${{"%.4f"|format(earned)}}<br>출금 가능 ${{"%.4f"|format(free)}}</p>
-<h2>최근 14일 퍼블리셔 수익 (UTC)</h2><div class="row" style="display:flex;align-items:flex-end;gap:3px;height:150px">{% for d,v,h in bars %}<div title="{{d}} ${{v}}" style="flex:1;height:{{h}}%;min-height:2px;background:#22d3ee"></div>{% endfor %}</div><small>{{bars[0][0]}}부터 {{bars[-1][0]}}까지, 최고 ${{"%.4f"|format(bars|map(attribute="1")|max)}}</small><h2>ForgeLink 만들기</h2><form method="post" action="/dashboard/links">'''+C+'''<input name="name" placeholder="ForgeLink 이름" required><input name="target" type="url" placeholder="목적지 URL" required><input name="required" type="number" value="1" min="1" max="10" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><button>ForgeLink 만들기</button></form>
-{% for l,v,d,m in rows %}<div class="row">{{l.name}}<br><a href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a><br><small>방문자 {{v}}명, 광고 완료 {{d}}건, 전환율 {{(100*d/(v*l.required))|round(1) if v else 0}}%, 수익 ${{"%.4f"|format(m)}}</small><form method="post" action="/dashboard/links/{{l.id}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><label><input type="checkbox" required style="width:auto"> 삭제 확인</label> <button>ForgeLink 삭제</button></form></div>{% else %}<p>첫 ForgeLink를 만들어 보세요.</p>{% endfor %}
+"dash": t('''<h1>내 대시보드</h1>
+<div class="stats"><div class="stat"><b>${{"%.4f"|format(earned)}}</b><span>확정 수익</span></div><div class="stat"><b>${{"%.4f"|format(free)}}</b><span>출금 가능</span></div></div>
+<h2>최근 14일 퍼블리셔 수익 (UTC)</h2><div style="display:flex;align-items:flex-end;gap:3px;height:120px">{% for d,v,h in bars %}<div title="{{d}} ${{v}}" style="flex:1;height:{{h}}%;min-height:2px;background:var(--gold);border-radius:3px 3px 0 0"></div>{% endfor %}</div><small>{{bars[0][0]}}부터 {{bars[-1][0]}}까지, 최고 ${{"%.4f"|format(bars|map(attribute="1")|max)}}</small>
+<h2>ForgeLink 만들기</h2><form method="post" action="/dashboard/links">'''+C+'''<input name="name" placeholder="ForgeLink 이름" required><input name="target" type="url" placeholder="목적지 URL" required><input name="required" type="number" value="1" min="1" max="10" required><input name="countries" placeholder="허용 국가 (예: KR,US / 비우면 전체)"><select name="devices"><option value="">모든 기기</option><option value="mobile">모바일만</option><option value="desktop">PC만</option></select><button>ForgeLink 만들기</button></form>
+{% for l,v,d,m in rows %}<div class="link-card"><div class="name">{{l.name}}</div><a class="url" href="/l/{{l.slug}}">{{base}}l/{{l.slug}}</a>
+<div class="chips"><span class="chip">방문 <b>{{v}}</b></span><span class="chip">완료 <b>{{d}}</b></span><span class="chip">전환율 <b>{{(100*d/(v*l.required))|round(1) if v else 0}}%</b></span><span class="chip">수익 <b>${{"%.4f"|format(m)}}</b></span></div>
+<details style="margin-top:8px"><summary>🔑 코드 발급 (광고 시청 없이 통과)</summary><form method="post" action="/dashboard/links/{{l.id}}/codes">'''+C+'''<input name="count" type="number" value="1" min="1" max="20"><button>코드 발급</button></form></details>
+<form style="margin-top:10px" method="post" action="/dashboard/links/{{l.id}}/delete"><input type="hidden" name="csrf" value="{{csrf}}"><label><input type="checkbox" required style="width:auto"> 삭제 확인</label> <button>ForgeLink 삭제</button></form></div>{% else %}<p>첫 ForgeLink를 만들어 보세요.</p>{% endfor %}
 <h2>출금</h2><form method="post" action="/dashboard/payouts">'''+C+'''<input name="method" placeholder="받을 방법 (예: PayPal 이메일)" required><button {{"disabled" if free < 5}}>전액 출금 신청 (최소 $5)</button></form>
-{% for p in payouts %}<div class="row">${{"%.2f"|format(p.micros/1e6)}} {{status[p.status]}}</div>{% endfor %}
+{% for p in payouts %}<div class="chips" style="margin-top:8px"><span class="chip"><b>${{"%.2f"|format(p.micros/1e6)}}</b></span><span class="chip">{{status[p.status]}}</span></div>{% endfor %}
 <h2>링크 API 키</h2><p>GET/POST {{base}}api/v1/links — ForgeLink 생성/조회 (헤더 x-api-key)</p><form method="post" action="/dashboard/apikey">'''+C+'''<button>링크 API 키 새로 발급</button></form>
 <h2>안티 바이패스 API 키</h2><p>목적지 서버에서 잠금 통과 여부를 확인할 때 씁니다. 링크 API 키와는 다른 키입니다.</p><form method="post" action="/dashboard/antibypass-key">'''+C+'''<button>안티 바이패스 API 키 새로 발급</button></form>
 <form method="post" action="/logout">'''+C+'<button>로그아웃</button></form>'),
